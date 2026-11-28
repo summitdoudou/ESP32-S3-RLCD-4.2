@@ -46,6 +46,7 @@ enum XiaozhiMcpRadioAction {
 
 struct XiaozhiMcpRadioRequest {
     XiaozhiMcpRadioAction action;
+    char station[64];  // v1.6.33：可选电台名/简称，空串=未指定
 };
 
 using XiaozhiMcpAlarmHandler = bool (*)(const XiaozhiMcpAlarmRequest &request,

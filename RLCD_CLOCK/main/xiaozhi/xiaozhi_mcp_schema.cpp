@@ -47,11 +47,12 @@ constexpr const char *kPomodoroControlDescription =
 constexpr const char *kSetWeatherCityDescription =
     "Set the QWeather location from the user's spoken city name. Pass the city exactly as spoken, including an optional Chinese 市 suffix; the device normalizes and validates a manual city with QWeather before saving. To restore IP-based automatic location, call this same tool with city=自动. Never claim the location changed unless the tool returned success.";
 constexpr const char *kRadioControlDescription =
-    "Control the live internet radio broadcast player on this device. The only supported station is Beijing News Radio (北京新闻广播). "
-    "You MUST call this tool for every request about listening to 广播, 电台, 收音机, 北京新闻广播, news radio or live radio broadcast. "
-    "Use action=start to begin playing the live broadcast, action=stop to stop it, and action=status to query playback state. "
+    "Control the live internet radio broadcast player on this device. Five Beijing stations are supported: 北京新闻广播(FM94.5), 北京交通广播(FM103.9), 北京音乐广播(FM97.4), 北京文艺广播(FM87.6), 北京城市广播(FM107.3). "
+    "You MUST call this tool for every request about listening to 广播, 电台, 收音机 or live radio broadcast. "
+    "Use action=start to begin playing, action=stop to stop, action=status to query playback state and current station. "
+    "On action=start you MAY pass station with the station name or short alias (新闻/交通/音乐/文艺/城市) the user asked for; if the user says a station, pass station instead of guessing. While already playing, start with a different station switches to it. "
     "Radio keeps playing in the background after the user leaves the Xiaozhi AI page; it automatically pauses while you are speaking and resumes afterwards. "
-    "Only action=stop ends background playback. Never claim the radio started or stopped unless this tool returned success.";
+    "Only action=stop ends background playback. Never claim the radio started, stopped or switched unless this tool returned success.";
 constexpr int kHoursPerDay = 24;
 constexpr int kMinutesPerHour = 60;
 constexpr uint32_t kMaxCountdownSeconds = 7U * 24U * 60U * 60U;
@@ -315,6 +316,20 @@ cJSON *create_radio_tool()
     static const char *const kRadioActions[] = {"start", "stop", "status"};
     cJSON *schema = create_object_schema();
     if (!schema || !add_required_action_enum(schema, kRadioActions, 3)) {
+        cJSON_Delete(schema);
+        return nullptr;
+    }
+    // v1.6.33：可选 station 属性（不进 required，老调用方零影响）。
+    cJSON *properties = cJSON_GetObjectItem(schema, kJsonFieldProperties);
+    cJSON *station = cJSON_CreateObject();
+    if (!properties || !station ||
+        !add_string(station, kJsonFieldType, kJsonTypeString) ||
+        !add_string(station, "description",
+                    "Optional station name or short alias: 北京新闻广播/新闻, "
+                    "北京交通广播/交通, 北京音乐广播/音乐, 北京文艺广播/文艺, "
+                    "北京城市广播/城市. Only used with action=start.") ||
+        !add_owned_item_to_object(properties, "station", station)) {
+        cJSON_Delete(station);
         cJSON_Delete(schema);
         return nullptr;
     }

@@ -224,6 +224,7 @@ void button_task(void *)
     TickType_t boot_pressed_since = 0;
     TickType_t key_pressed_since = 0;
     bool key_press_opened_settings = false;
+    TickType_t key_radio_first_tick = 0;  // v1.6.33 广播语境双击窗口
     bool key_long_handled = false;
     bool boot_press_stopped_alert = false;
     bool key_press_stopped_alert = false;
@@ -290,10 +291,26 @@ void button_task(void *)
                 }
                 if (!key_press_stopped_alert &&
                     !settings_page_requested() && !info_page_requested() && !network_diag_page_requested()) {
-                    ESP_LOGI(TAG, BUTTON_SHOW_SETTINGS_LOG_FORMAT);
-                    enter_settings_primary_menu(now);
-                    key_press_opened_settings = true;
-                    notify_ui_task();
+                    if (radio_player_service_active()) {
+                        // v1.6.33 广播语境（11/19 教训：播放中 KEY 不弹设置页）：
+                        // 双击=顺序切台；首击静默记录窗口；想开设置先 BOOT 长按强停广播。
+                        const bool doubled = key_radio_first_tick != 0 &&
+                                             (now - key_radio_first_tick) <= pdMS_TO_TICKS(500);
+                        if (doubled) {
+                            key_radio_first_tick = 0;
+                            if (radio_player_next_station()) {
+                                ESP_LOGI(TAG, "KEY double tap: radio station -> %s",
+                                         radio_player_station_name());
+                            }
+                        } else {
+                            key_radio_first_tick = now;
+                        }
+                    } else {
+                        ESP_LOGI(TAG, BUTTON_SHOW_SETTINGS_LOG_FORMAT);
+                        enter_settings_primary_menu(now);
+                        key_press_opened_settings = true;
+                        notify_ui_task();
+                    }
                 }
             } else if (!key_press_stopped_alert &&
                        !key_press_opened_settings &&

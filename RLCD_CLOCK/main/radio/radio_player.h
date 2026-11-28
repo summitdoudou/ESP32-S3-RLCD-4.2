@@ -31,3 +31,16 @@ bool radio_player_service_active();
 bool radio_player_output_active();
 // 有界等待广播交还独立音频会话；小智启动前调用，返回 true 表示已安静。
 bool radio_player_wait_quiet(uint32_t timeout_ms);
+
+// ---- v1.6.33 五台支持 ----
+// 台表（北京新闻/交通/音乐/文艺/城市，蜻蜓直播直链，11/27 宿主机实测出流）。
+size_t radio_player_station_count();
+size_t radio_player_station_index();
+const char *radio_player_station_name();
+const char *radio_player_station_freq();
+// 设定台号：播放中=收束当前段换台重拉（空窗≈起播预灌 2s）；停播=仅记忆。NVS 断电记忆。
+bool radio_player_set_station(size_t index);
+// 按语音文本选台（全名/简称 新闻|交通|音乐|文艺|城市/频率号 皆可子串命中）。
+bool radio_player_select_station(const char *query);
+// 顺序切下一台（按键双击用）。
+bool radio_player_next_station();
