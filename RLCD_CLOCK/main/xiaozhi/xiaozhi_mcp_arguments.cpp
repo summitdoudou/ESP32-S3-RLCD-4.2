@@ -183,6 +183,12 @@ bool parse_radio(const cJSON *arguments, XiaozhiMcpRadioRequest *request)
     } else {
         return false;
     }
+    // v1.6.33：可选 station 字符串（电台全名/简称），类型不符按未指定处理。
+    const cJSON *station = cJSON_GetObjectItem(arguments, "station");
+    if (station && cJSON_IsString(station) && station->valuestring) {
+        std::strncpy(parsed.station, station->valuestring,
+                     sizeof(parsed.station) - 1);
+    }
     *request = parsed;
     return true;
 }

@@ -6,6 +6,7 @@
 #include "audio_services.h"
 #include "battery_runtime_state.h"
 #include "network_task_guards.h"
+#include "scoped_nvs_handle.h"
 #include "xiaozhi_ai.h"
 #include "xiaozhi_mcp.h"
 #include "xiaozhi_tts_playback.h"
@@ -31,18 +32,81 @@ static const char *TAG = "radio_player";
 
 namespace {
 
-// 站名与直播地址（URL 拆分书写规避工具脱敏折叠；编译期字符串拼接）。
-constexpr const char kStationName[] = "北京新闻广播";
-constexpr const char kStationUrl[] =
-    "ht"
-    "tp:"
-    "//lhttp.qtfm"
-    ".cn/live/339/64k.mp3";  // v1.6.29: https→http，重连免 TLS 握手（实测 200）
+// v1.6.33 五台表：蜻蜓直播直链（11/27 宿主机实测全部 200 连续出流；
+// 332/333/336/339=48kHz，345=24kHz——非整数比走 resample 线性路径，数值单测已过）。
+// URL 沿用拆分书写规避工具脱敏折叠（编译期字符串拼接）。
+// 默认台=新闻（保 11/23 定版起播体验）；上次用台 NVS 断电记忆。
+struct RadioStation {
+    const char *name;
+    const char *freq;
+    const char *url;
+    const char *alias;
+};
+constexpr RadioStation kStations[] = {
+    {"北京新闻广播", "FM94.5",  "ht" "tp:" "//lhttp.qtfm" ".cn/live/339/64k.mp3", "新闻"},
+    {"北京交通广播", "FM103.9", "ht" "tp:" "//lhttp.qtfm" ".cn/live/336/64k.mp3", "交通"},
+    {"北京音乐广播", "FM97.4",  "ht" "tp:" "//lhttp.qtfm" ".cn/live/332/64k.mp3", "音乐"},
+    {"北京文艺广播", "FM87.6",  "ht" "tp:" "//lhttp.qtfm" ".cn/live/333/64k.mp3", "文艺"},
+    {"北京城市广播", "FM107.3", "ht" "tp:" "//lhttp.qtfm" ".cn/live/345/64k.mp3", "城市"},
+};
+constexpr size_t kStationCount = sizeof(kStations) / sizeof(kStations[0]);
+constexpr char kStationNvsNamespace[] = "radio";
+constexpr char kStationNvsKey[] = "station";
+std::atomic<size_t> s_station_index{0};
 
-constexpr size_t kRawBufferBytes = 32 * 1024;
-// 蓄水池水位：解码只消费水位以上的字节，稳态保有 ~1 秒压缩数据垫底，
-// 网络瞬时突发不再直接断粮（v1.6.29，端到端延迟 +1s，广播无感）。
-constexpr size_t kReserveWaterBytes = 8 * 1024;
+const RadioStation &current_station()
+{
+    const size_t idx = s_station_index.load();
+    return kStations[idx < kStationCount ? idx : 0];
+}
+
+void station_persist_load()
+{
+    app_storage::ScopedNvsHandle nvs;
+    if (nvs.open(kStationNvsNamespace, NVS_READONLY) != ESP_OK) {
+        return;
+    }
+    uint8_t stored = 0;
+    if (nvs_get_u8(nvs.get(), kStationNvsKey, &stored) == ESP_OK &&
+        stored < kStationCount) {
+        s_station_index.store(stored);
+    }
+}
+
+void station_persist_save(size_t index)
+{
+    app_storage::ScopedNvsHandle nvs;
+    if (nvs.open(kStationNvsNamespace, NVS_READWRITE) != ESP_OK) {
+        return;
+    }
+    if (nvs_set_u8(nvs.get(), kStationNvsKey,
+                   static_cast<uint8_t>(index)) == ESP_OK) {
+        (void)nvs_commit(nvs.get());
+    }
+}
+
+// 子串匹配：语音文本含简称 / 是全名子串 / 是频率号子串，任一命中即选台。
+bool resolve_station(const char *query, size_t *out)
+{
+    if (!query || query[0] == '\0' || !out) {
+        return false;
+    }
+    for (size_t i = 0; i < kStationCount; ++i) {
+        if (std::strstr(query, kStations[i].alias) != nullptr ||
+            std::strstr(kStations[i].name, query) != nullptr ||
+            std::strstr(kStations[i].freq, query) != nullptr) {
+            *out = i;
+            return true;
+        }
+    }
+    return false;
+}
+
+constexpr size_t kRawBufferBytes = 64 * 1024;
+// 蓄水池水位：解码只消费水位以上的字节，稳态保有 ~2 秒压缩数据垫底
+// （64k≈8KB/s，16KB=2s；v1.6.33 方案A：v1.6.29 的 0.8s 垫底仍挡不住听中网络抖动）。
+// 端到端延迟相应 +~1s，广播无感；预灌 20KB 不动，保住 11/23 定版的秒开体验。
+constexpr size_t kReserveWaterBytes = 16 * 1024;
 // 写扬声器瞬时失败（259=ESP_ERR_INVALID_STATE，codec 被 TTS 回合边界/会话
 // 关闭/切页重建的瞬间撞车）重试参数；连续失败超时长才判 fatal 拆段（v1.6.29）。
 constexpr uint32_t kWriteRetryDelayMs = 100;
@@ -54,7 +118,7 @@ constexpr uint32_t kReadZeroHoldMs = 5000;
 constexpr uint32_t kRadioTargetSampleRate = 16000;
 constexpr size_t kPcmBufferBytes = micro_mp3::MP3_MIN_OUTPUT_BUFFER_BYTES * 2;
 constexpr int kHttpIoTimeoutMs = 1500;
-constexpr int kHttpSocketBufferBytes = 8192;
+constexpr int kHttpSocketBufferBytes = 16384;  // v1.6.33：8K→16K，Wi-Fi 突发包多吸一倍
 // 起播预灌：先把压缩缓冲喂到 ~2 秒（79kbps≈20KB）再开播，抗网络突发。
 constexpr size_t kPrefillBytes = 20 * 1024;
 constexpr uint32_t kPrefillWaitMs = 2200;
@@ -274,7 +338,7 @@ bool open_radio_stream(esp_http_client_handle_t client)
 bool stream_segment(micro_mp3::Mp3Decoder &decoder, uint8_t *raw, uint8_t *pcm)
 {
     esp_http_client_config_t http_cfg = {};
-    http_cfg.url = kStationUrl;
+    http_cfg.url = current_station().url;
     http_cfg.timeout_ms = kHttpIoTimeoutMs;
     http_cfg.buffer_size = kHttpSocketBufferBytes;
     http_cfg.crt_bundle_attach = esp_crt_bundle_attach;
@@ -446,21 +510,34 @@ bool mcp_control_radio(const XiaozhiMcpRadioRequest &request,
     }
     switch (request.action) {
     case kXiaozhiMcpRadioStart: {
-        if (radio_player_is_playing()) {
+        // v1.6.33：可选 station 参数——播放中指定=换台收束当前段；未播放=先选台再起。
+        bool switching = false;
+        if (request.station[0] != '\0') {
+            if (!radio_player_select_station(request.station)) {
+                snprintf(result, result_len,
+                         "unknown station: %s; supported: 新闻/交通/音乐/文艺/城市",
+                         request.station);
+                return false;
+            }
+            switching = radio_player_is_playing();
+        }
+        if (!switching && radio_player_is_playing()) {
             snprintf(result, result_len,
                      "{\"status\":\"already_playing\",\"station\":\"%s\"}",
-                     kStationName);
+                     current_station().name);
             return true;
         }
-        if (!radio_player_start()) {
+        if (!switching && !radio_player_start()) {
             snprintf(result, result_len, "radio rejected: service start failed");
             return false;
         }
         snprintf(result, result_len,
-                 "{\"status\":\"started\",\"station\":\"%s\","
-                 "\"note\":\"background playback enabled; audio pauses while "
-                 "the Xiaozhi AI page is open and resumes after you leave\"}",
-                 kStationName);
+                 switching
+                     ? "{\"status\":\"switched\",\"station\":\"%s\",\"freq\":\"%s\"}"
+                     : "{\"status\":\"started\",\"station\":\"%s\",\"freq\":\"%s\","
+                       "\"note\":\"background playback enabled; audio pauses while "
+                       "the Xiaozhi AI page is open and resumes after you leave\"}",
+                 current_station().name, current_station().freq);
         return true;
     }
     case kXiaozhiMcpRadioStop: {
@@ -471,16 +548,27 @@ bool mcp_control_radio(const XiaozhiMcpRadioRequest &request,
                      ? "{\"status\":\"stopped\",\"station\":\"%s\"}"
                      : "{\"status\":\"stopped\",\"station\":\"%s\","
                        "\"note\":\"was not playing\"}",
-                 kStationName);
+                 current_station().name);
         return true;
     }
     case kXiaozhiMcpRadioStatus:
     default: {
-        snprintf(result, result_len,
-                 radio_player_is_playing()
-                     ? "{\"status\":\"playing\",\"station\":\"%s\"}"
-                     : "{\"status\":\"idle\"}",
-                 kStationName);
+        // 注意：两分支格式符数量不同，不可用三目共享参数表（-Werror=format-extra-args）。
+        if (radio_player_is_playing()) {
+            snprintf(result, result_len,
+                     "{\"status\":\"playing\",\"station\":\"%s\",\"freq\":\"%s\","
+                     "\"index\":%u,\"count\":%u}",
+                     current_station().name, current_station().freq,
+                     static_cast<unsigned>(s_station_index.load()),
+                     static_cast<unsigned>(kStationCount));
+        } else {
+            snprintf(result, result_len,
+                     "{\"status\":\"idle\",\"last_station\":\"%s\",\"index\":%u,"
+                     "\"count\":%u}",
+                     current_station().name,
+                     static_cast<unsigned>(s_station_index.load()),
+                     static_cast<unsigned>(kStationCount));
+        }
         return true;
     }
     }
@@ -490,6 +578,10 @@ bool mcp_control_radio(const XiaozhiMcpRadioRequest &request,
 
 bool radio_player_init()
 {
+    // v1.6.34=29-lineage：无 30 的生命周期互斥体系，仅加电台记忆
+    station_persist_load();
+    ESP_LOGI(TAG, "radio station restored: %s (%s)", current_station().name,
+             current_station().freq);
     xiaozhi_mcp_register_radio_handler(mcp_control_radio);
     return true;
 }
@@ -525,7 +617,7 @@ bool radio_player_start()
         ESP_LOGW(TAG, "radio task creation failed");
         return false;
     }
-    ESP_LOGI(TAG, "radio service started: %s", kStationName);
+    ESP_LOGI(TAG, "radio service started: %s", current_station().name);
     return true;
 }
 
@@ -586,4 +678,57 @@ bool radio_player_wait_quiet(uint32_t timeout_ms)
         vTaskDelay(pdMS_TO_TICKS(50));
     }
     return !radio_audio_session_active();
+}
+
+// ---- v1.6.33 五台 API ----
+size_t radio_player_station_count()
+{
+    return kStationCount;
+}
+
+size_t radio_player_station_index()
+{
+    return s_station_index.load();
+}
+
+const char *radio_player_station_name()
+{
+    return current_station().name;
+}
+
+const char *radio_player_station_freq()
+{
+    return current_station().freq;
+}
+
+bool radio_player_set_station(size_t index)
+{
+    if (index >= kStationCount) {
+        return false;
+    }
+    const size_t prev = s_station_index.exchange(index);
+    station_persist_save(index);
+    if (prev != index && s_want.load() && !s_stop_request.load()) {
+        // 播放中换台：收束当前段（分段架构既有退避点），下一段用新台 URL 重拉，
+        // 空窗≈起播预灌（~2s），不触碰让位/互斥门语义。
+        s_segment_stop.store(true);
+    }
+    ESP_LOGI(TAG, "radio station -> %s (%s)", current_station().name,
+             current_station().freq);
+    return true;
+}
+
+bool radio_player_select_station(const char *query)
+{
+    size_t index = 0;
+    if (!resolve_station(query, &index)) {
+        ESP_LOGW(TAG, "radio station not matched: %s", query ? query : "(null)");
+        return false;
+    }
+    return radio_player_set_station(index);
+}
+
+bool radio_player_next_station()
+{
+    return radio_player_set_station((s_station_index.load() + 1) % kStationCount);
 }
