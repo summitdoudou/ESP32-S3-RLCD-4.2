@@ -14,6 +14,8 @@
 #include "ui_draw_cache.h"
 #include "ui_flip_clock.h"
 #include "ui_fonts.h"
+#include "radio_player.h"
+#include <cstring>
 #include "ui_icons.h"
 #include "ui_page_state.h"
 #include "ui_status_refresh_policy.h"
@@ -85,6 +87,7 @@ static constexpr const char *kStatusTimeFormat = "%02d:%02d";
 #define WORK_STATUS_DATE_LABEL_CREATE_FAILED_FORMAT "work status date label create failed page=%d"
 #define WORK_STATUS_SUMMARY_LABEL_CREATE_FAILED_FORMAT "work status summary label create failed page=%d"
 #define WORK_STATUS_TIME_LABEL_CREATE_FAILED_FORMAT "work status time label create failed page=%d"
+#define WORK_STATUS_RADIO_LABEL_CREATE_FAILED_FORMAT "work status radio label create failed page=%d"
 
 static_assert(kStatusDateX >= 0 && kStatusDateY >= 0 &&
                   kStatusDateX + kStatusDateW <= kDisplayWidth &&
@@ -120,6 +123,7 @@ enum class StatusLabelKind {
     kDate,
     kSummary,
     kTime,
+    kRadio,
 };
 
 bool is_shared_work_status_page(int page)
@@ -169,6 +173,9 @@ void log_status_label_create_failed(StatusLabelKind kind, int page)
         break;
     case StatusLabelKind::kTime:
         ESP_LOGW(TAG, WORK_STATUS_TIME_LABEL_CREATE_FAILED_FORMAT, page);
+        break;
+    case StatusLabelKind::kRadio:
+        ESP_LOGW(TAG, WORK_STATUS_RADIO_LABEL_CREATE_FAILED_FORMAT, page);
         break;
     }
 }
@@ -285,6 +292,19 @@ void build_work_page_status_bar(lv_obj_t *screen,
                                     &zh_font_16);
     if (labels.date) {
         lv_obj_set_style_text_align(labels.date, LV_TEXT_ALIGN_RIGHT, LV_PART_MAIN);
+    }
+    // v1.6.35 广播台名角标：与主屏同位（x=142，闹钟图标与日期之间），默认隐藏
+    labels.radio = make_status_label(screen,
+                                     page,
+                                     StatusLabelKind::kRadio,
+                                     142,
+                                     kStatusDateY,
+                                     52,
+                                     16,
+                                     "  ",
+                                     &zh_font_16);
+    if (labels.radio) {
+        lv_obj_add_flag(labels.radio, LV_OBJ_FLAG_HIDDEN);
     }
     if (show_summary) {
         labels.summary = make_status_label(screen,
@@ -467,5 +487,18 @@ bool update_work_page_status_icons(int page,
     changed |= set_obj_visible(chime, chime_visible);
     changed |= set_obj_visible(wifi, wifi_visible);
     changed |= set_obj_visible(alarm, allow && status.alarm_enabled);
+    // v1.6.35 广播台名角标（仅播放中显示；台名变化才重设文本）
+    lv_obj_t *radio_badge = s_work_status_pages[page].labels.radio;
+    if (radio_badge) {
+        const bool radio_visible = allow && status.radio_playing;
+        if (radio_visible) {
+            const char *alias = radio_player_station_alias();
+            const char *cur = lv_label_get_text(radio_badge);
+            if (cur == nullptr || std::strcmp(cur, alias) != 0) {
+                lv_label_set_text(radio_badge, alias);
+            }
+        }
+        changed |= set_obj_visible(radio_badge, radio_visible);
+    }
     return changed;
 }

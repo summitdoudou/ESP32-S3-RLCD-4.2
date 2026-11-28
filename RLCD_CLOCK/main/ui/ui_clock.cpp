@@ -286,6 +286,12 @@ void build_clock_header(lv_obj_t *screen)
                             CHIME_STATUS_ICON_HEIGHT,
                             CHIME_STATUS_ICON_BYTES_PER_ROW,
                             chime_status_icon_bits);
+    // v1.6.35 广播台名角标：闹钟图标与日期之间空档(142~194)，默认隐藏，
+    // 仅真实出声时显示（1.6.27 图标"真实出声才亮"口径）。
+    objects.radio_badge = make_label(screen, 142, kClockDateLabelY, 52, 16, "  ");
+    if (objects.radio_badge) {
+        lv_obj_add_flag(objects.radio_badge, LV_OBJ_FLAG_HIDDEN);
+    }
     build_clock_status_icon(screen,
                             &objects.wifi_status_icon_canvas,
                             &s_wifi_status_icon_canvas_buffer,

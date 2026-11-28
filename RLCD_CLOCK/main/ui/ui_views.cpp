@@ -42,6 +42,7 @@
 #include "ui_work_page_update.h"
 #include "weather_state.h"
 #include "wifi_radio_state.h"
+#include "radio_player.h"
 #include "xiaozhi_ai.h"
 
 #include <esp_log.h>
@@ -216,6 +217,8 @@ void ui_task(void *)
             chime_runtime_any_enabled(),
             wifi_radio_on_load(),
             alarm_is_enabled(),
+            radio_player_is_playing(),
+            static_cast<uint8_t>(radio_player_station_index()),
         };
         bool status_fallback_elapsed = app_tick_interval_elapsed(
             tick_now,

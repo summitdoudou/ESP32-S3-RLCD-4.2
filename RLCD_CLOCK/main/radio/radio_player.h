@@ -44,3 +44,5 @@ bool radio_player_set_station(size_t index);
 bool radio_player_select_station(const char *query);
 // 顺序切下一台（按键双击用）。
 bool radio_player_next_station();
+// 当前台简称（新闻/交通/音乐/文艺/城市），UI 角标用。
+const char *radio_player_station_alias();

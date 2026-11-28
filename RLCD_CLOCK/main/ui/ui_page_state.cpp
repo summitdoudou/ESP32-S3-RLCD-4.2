@@ -1,6 +1,8 @@
 // 管理页面根对象、可见性、工作页顺序和低电量显示状态。
 #include "ui_page_state.h"
 #include "ui_aggregate_clock.h"
+#include "radio_player.h"
+#include <cstring>
 
 #include "active_work_page_state_internal.h"
 #include "app_display_config.h"
@@ -303,5 +305,17 @@ bool update_top_status_icons(bool alert_visible,
                                allow && status.wifi_radio_on);
     changed |= set_obj_visible(header.alarm_status_icon_canvas,
                                allow && status.alarm_enabled);
+    // v1.6.35 广播台名角标（仅播放中显示；台名变化才重设文本）
+    if (header.radio_badge) {
+        const bool radio_visible = allow && status.radio_playing;
+        if (radio_visible) {
+            const char *alias = radio_player_station_alias();
+            const char *cur = lv_label_get_text(header.radio_badge);
+            if (cur == nullptr || std::strcmp(cur, alias) != 0) {
+                lv_label_set_text(header.radio_badge, alias);
+            }
+        }
+        changed |= set_obj_visible(header.radio_badge, radio_visible);
+    }
     return changed;
 }

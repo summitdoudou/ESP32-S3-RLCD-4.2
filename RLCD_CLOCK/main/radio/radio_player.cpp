@@ -651,6 +651,13 @@ void radio_player_pause_for_xiaozhi()
 void radio_player_resume_after_xiaozhi()
 {
     s_paused_for_xiaozhi.store(false);
+    // v1.6.35：离开小智页时若广播正借道播放，立即收束当前段——否则段会对着
+    // 即将销毁的小智会话硬写 5 秒(-1×18)才触发 fatal 保护，黑窗≈9 秒；
+    // 主动收段后任务循环下一圈直接建独立会话，黑窗缩至 ~1s 重连+预灌。
+    // 闹钟/番茄钟结束的 resume 场景此时 s_playing=false，天然不触发。
+    if (s_playing.load()) {
+        s_segment_stop.store(true);
+    }
 }
 
 bool radio_player_is_playing()
@@ -731,4 +738,9 @@ bool radio_player_select_station(const char *query)
 bool radio_player_next_station()
 {
     return radio_player_set_station((s_station_index.load() + 1) % kStationCount);
+}
+
+const char *radio_player_station_alias()
+{
+    return current_station().alias;
 }

@@ -11,6 +11,7 @@ struct ClockHeaderObjectRefs {
     lv_obj_t *chime_status_icon_canvas = nullptr;
     lv_obj_t *wifi_status_icon_canvas = nullptr;
     lv_obj_t *alarm_status_icon_canvas = nullptr;
+    lv_obj_t *radio_badge = nullptr;  // v1.6.35 广播台名角标（播放中才显示）
 };
 
 ClockHeaderObjectRefs &mutable_clock_header_object_refs();

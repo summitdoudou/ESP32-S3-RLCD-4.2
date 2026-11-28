@@ -11,6 +11,7 @@ struct WorkPageStatusLabels {
     lv_obj_t *date;
     lv_obj_t *summary;
     lv_obj_t *time;
+    lv_obj_t *radio = nullptr;  // v1.6.35 广播台名角标
 };
 
 void build_work_page_status_bar(lv_obj_t *screen,

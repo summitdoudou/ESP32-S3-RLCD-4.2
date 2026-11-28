@@ -11,6 +11,8 @@ struct UiStatusRefreshSnapshot {
     bool chime_enabled = false;
     bool wifi_radio_on = false;
     bool alarm_enabled = false;
+    bool radio_playing = false;        // v1.6.35 台名角标：真实出声才显示
+    uint8_t radio_station_index = 0;   // 换台即时刷新
 };
 
 bool ui_weather_network_status_required(bool weather_clock_visible,
